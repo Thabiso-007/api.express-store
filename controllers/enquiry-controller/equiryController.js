@@ -1,7 +1,7 @@
 const createCrudController = require("../../utils/crudController");
-const Enquiry = require("../../models/enquiry-model/enquiryModel");
+const enquiryRepository = require("../../db/repositories/enquiryRepository");
 
-const enquiry = createCrudController(Enquiry, {
+const enquiry = createCrudController(enquiryRepository, {
   label: "Enquiry",
   fields: ["name", "email", "mobile", "comment", "status"],
 });

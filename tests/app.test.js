@@ -7,11 +7,11 @@ process.env.JWT_SECRET = "app-test-secret";
 const request = require("supertest");
 
 const app = require("../app");
-const { stub, stubQuery, authenticate, objectId, makeUser } = require("./support");
+const { stub, authenticate, uuid, makeUser } = require("./support");
 const { generateToken } = require("../utils/jwtToken");
-const User = require("../models/user-model/userModel");
-const BlogCategory = require("../models/blog-catergory-model/blogCategoryModel");
-const Category = require("../models/category-model/categoryModel");
+const userRepository = require("../db/repositories/userRepository");
+const blogCategoryRepository = require("../db/repositories/blogCategoryRepository");
+const categoryRepository = require("../db/repositories/categoryRepository");
 
 test("root, health and 404 endpoints", async () => {
   const root = await request(app).get("/");
@@ -45,10 +45,10 @@ test("auth middleware returns 401 for missing or invalid tokens", async () => {
 });
 
 test("auth middleware rejects blocked users and unknown users", async (t) => {
-  const id = objectId();
+  const id = uuid();
   const token = generateToken(id);
   let result = { ...makeUser({ _id: id }), isBlocked: true };
-  stubQuery(t, User, "findById", () => result);
+  stub(t, userRepository, "findById", async () => result);
 
   const blocked = await request(app)
     .get("/api/user/cart")
@@ -63,12 +63,11 @@ test("auth middleware rejects blocked users and unknown users", async (t) => {
 });
 
 test("specific user routes are not shadowed by PUT /:id", async (t) => {
-  const { token, user } = authenticate(t, {
-    save: async () => user,
-  });
-  const calls = stubQuery(t, User, "findByIdAndUpdate", {
-    _id: user._id,
-    address: "1 Main St",
+  const { token, user } = authenticate(t);
+  const calls = [];
+  stub(t, userRepository, "update", async (id, payload) => {
+    calls.push([id, payload]);
+    return { _id: id, ...payload };
   });
 
   const address = await request(app)
@@ -87,15 +86,15 @@ test("specific user routes are not shadowed by PUT /:id", async (t) => {
 });
 
 test("admin-only routes are protected", async (t) => {
-  const userId = objectId();
-  const adminId = objectId();
+  const userId = uuid();
+  const adminId = uuid();
   const userToken = generateToken(userId);
   const adminToken = generateToken(adminId);
-  stubQuery(t, User, "findById", (id) => ({
+  stub(t, userRepository, "findById", async (id) => ({
     ...makeUser({ _id: id }),
     role: String(id) === String(adminId) ? "admin" : "user",
   }));
-  stubQuery(t, User, "find", []);
+  stub(t, userRepository, "findAll", async () => []);
 
   const allUsers = await request(app)
     .get("/api/user/all")
@@ -122,7 +121,9 @@ test("admin-only routes are protected", async (t) => {
 });
 
 test("blog category routes are mounted before blog /:id", async (t) => {
-  stubQuery(t, BlogCategory, "find", [{ _id: objectId(), title: "News" }]);
+  stub(t, blogCategoryRepository, "findAll", async () => [
+    { _id: uuid(), title: "News" },
+  ]);
 
   const all = await request(app).get("/api/blog/category/all");
   assert.equal(all.status, 200, JSON.stringify(all.body));
@@ -133,7 +134,7 @@ test("blog category routes are mounted before blog /:id", async (t) => {
 });
 
 test("malformed ids and filters produce 400 instead of 500", async () => {
-  const badId = await request(app).get("/api/product/not-an-object-id");
+  const badId = await request(app).get("/api/product/not-a-uuid");
   assert.equal(badId.status, 400);
 
   const badFilter = await request(app).get("/api/product/?price[gte]=abc");
@@ -155,10 +156,10 @@ test("missing fields are rejected before the database is touched", async (t) => 
 
 test("duplicate key errors return 409", async (t) => {
   const { token } = authenticate(t, { role: "admin" });
-  stub(t, Category, "create", async () => {
-    const error = new Error("E11000 duplicate key");
-    error.code = 11000;
-    error.keyPattern = { title: 1 };
+  stub(t, categoryRepository, "create", async () => {
+    const error = new Error("duplicate key value violates unique constraint");
+    error.code = "23505";
+    error.detail = "Key (title)=(Shoes) already exists.";
     throw error;
   });
   const res = await request(app)

@@ -1,10 +1,11 @@
 const asyncHandler = require("express-async-handler");
 
 const createCrudController = require("../../utils/crudController");
-const Coupon = require("../../models/coupon-model/couponModel");
+const couponCrudRepository = require("../../db/repositories/couponCrudRepository");
+const couponRepository = require("../../db/repositories/couponRepository");
 const ApiError = require("../../utils/apiError");
 
-const coupon = createCrudController(Coupon, {
+const coupon = createCrudController(couponCrudRepository, {
   label: "Coupon",
   fields: ["name", "expiry", "discount"],
 });
@@ -12,7 +13,7 @@ const coupon = createCrudController(Coupon, {
 /** Look up a coupon by name (used by the cart when applying a discount). */
 coupon.getCouponByName = asyncHandler(async (req, res) => {
   const name = String(req.params.name || "").trim().toUpperCase();
-  const found = await Coupon.findOne({ name });
+  const found = await couponRepository.findByName(name);
   if (!found) throw ApiError.notFound("Coupon not found");
   if (new Date(found.expiry).getTime() < Date.now()) {
     throw ApiError.badRequest("This coupon has expired");

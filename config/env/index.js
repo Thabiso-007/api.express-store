@@ -24,7 +24,13 @@ const config = {
     return Number(read("PORT", 5000));
   },
   get db_connection() {
-    return read("MONGO_URI");
+    return read("DATABASE_URL");
+  },
+  get db_host() {
+    return read("POSTGRES_HOST");
+  },
+  get db_name() {
+    return read("POSTGRES_DB");
   },
   get jwt_secret() {
     return read("JWT_SECRET");
@@ -95,7 +101,7 @@ const config = {
 /** Fail fast with a readable message instead of a cryptic runtime error. */
 const validateEnv = () => {
   const missing = [];
-  if (!config.db_connection) missing.push("MONGO_URI");
+  if (!config.db_connection) missing.push("DATABASE_URL");
   if (!config.jwt_secret) missing.push("JWT_SECRET");
   if (missing.length) {
     throw new Error(

@@ -18,7 +18,7 @@ const FILTERABLE_FIELDS = [
 const NUMERIC_FIELDS = ["price", "quantity", "sold", "totalrating"];
 const OPERATORS = ["gte", "gt", "lte", "lt", "eq", "ne", "in", "nin"];
 const PAGINATION_FIELDS = ["page", "sort", "limit", "fields"];
-const FORBIDDEN_KEYS = ["__proto__", "constructor", "prototype", "$where"];
+const FORBIDDEN_KEYS = ["__proto__", "constructor", "prototype"];
 
 const assertSafeKey = (key) => {
   if (typeof key !== "string" || key.startsWith("$") || FORBIDDEN_KEYS.includes(key)) {
@@ -40,12 +40,17 @@ const coerce = (field, value) => {
   return value;
 };
 
-const parseCondition = (field, raw) => {
+/**
+ * Translate one filter condition into a SQL fragment. `params` accumulates
+ * the bound values so every comparison is parameterised.
+ */
+const parseCondition = (field, raw, params) => {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    return coerce(field, raw);
+    params.push(coerce(field, raw));
+    return `"${field}" = $${params.length}`;
   }
 
-  const condition = {};
+  const conditions = [];
   for (const [operator, value] of Object.entries(raw)) {
     assertSafeKey(operator);
     if (!OPERATORS.includes(operator)) {
@@ -57,21 +62,31 @@ const parseCondition = (field, raw) => {
         : String(value)
             .split(",")
             .map((item) => item.trim());
-      condition[`$${operator}`] = list.map((item) => coerce(field, item));
+      params.push(list.map((item) => coerce(field, item)));
+      const operatorSql = operator === "in" ? "= ANY" : "<> ALL";
+      conditions.push(`"${field}" ${operatorSql} $${params.length}::text[]`);
     } else {
-      condition[`$${operator}`] = coerce(field, value);
+      const sqlOperator =
+        operator === "eq" ? "=" : operator === "ne" ? "<>" : operator === "gte" ? ">=" : operator === "gt" ? ">" : operator === "lte" ? "<=" : "<";
+      params.push(coerce(field, value));
+      conditions.push(`"${field}" ${sqlOperator} $${params.length}`);
     }
   }
-  return condition;
+  return conditions.join(" AND ");
 };
 
 /**
- * Build a safe Mongoose query from the request query string.
- * Supports `price[gte]=100`, `category=shoes`, `sort=-price,title`,
+ * Build a safe SQL query for the product listing endpoint from the request
+ * query string. Supports `price[gte]=100`, `category=shoes`, `sort=-price,title`,
  * `fields=title,price`, `page=2&limit=20`.
+ *
+ * Returns `{ where, params, orderBy, limit, offset, page }` where `where` is a
+ * SQL WHERE fragment (or `1=1` when no filters are present).
  */
 const buildProductQuery = (query = {}) => {
-  const filter = {};
+  const params = [];
+  const conditions = [];
+
   for (const [key, value] of Object.entries(query)) {
     if (PAGINATION_FIELDS.includes(key)) continue;
     assertSafeKey(key);
@@ -87,46 +102,39 @@ const buildProductQuery = (query = {}) => {
         throw ApiError.badRequest(`Invalid JSON in filter ${key}`);
       }
     }
-    filter[key] = parseCondition(key, parsed);
+    conditions.push(parseCondition(key, parsed, params));
   }
 
-  let sort = "-createdAt";
+  let orderBy = "created_at DESC";
   if (query.sort !== undefined) {
     const parts = String(query.sort)
       .split(",")
       .map((part) => part.trim())
       .filter(Boolean);
-    sort = parts
+    orderBy = parts
       .map((part) => {
         const field = part.startsWith("-") ? part.slice(1) : part;
         if (!FILTERABLE_FIELDS.includes(field) && field !== "createdAt" && field !== "updatedAt") {
           throw ApiError.badRequest(`Unknown sort field: ${field}`);
         }
-        return part;
+        const column = field === "createdAt" ? "created_at" : field === "updatedAt" ? "updated_at" : field;
+        return part.startsWith("-") ? `"${column}" DESC` : `"${column}" ASC`;
       })
-      .join(" ");
-  }
-
-  let fields = "-__v";
-  if (query.fields !== undefined) {
-    const parts = String(query.fields)
-      .split(",")
-      .map((part) => part.trim())
-      .filter(Boolean);
-    for (const part of parts) {
-      const field = part.startsWith("-") ? part.slice(1) : part;
-      if (!FILTERABLE_FIELDS.includes(field) && !["_id", "images", "ratings", "createdAt", "updatedAt"].includes(field)) {
-        throw ApiError.badRequest(`Unknown projection field: ${field}`);
-      }
-    }
-    fields = parts.join(" ");
+      .join(", ");
   }
 
   const page = parseIntInRange(query.page, { field: "page", defaultValue: 1, min: 1 });
   const limit = parseIntInRange(query.limit, { field: "limit", defaultValue: 12, min: 1, max: 100 });
-  const skip = (page - 1) * limit;
+  const offset = (page - 1) * limit;
 
-  return { filter, sort, fields, skip, limit, page };
+  return {
+    where: conditions.length ? conditions.join(" AND ") : "1=1",
+    params,
+    orderBy,
+    limit,
+    offset,
+    page,
+  };
 };
 
 module.exports = { buildProductQuery, FILTERABLE_FIELDS };

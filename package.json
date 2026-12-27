@@ -1,7 +1,7 @@
 {
   "name": "api-express-store",
   "version": "1.1.0",
-  "description": "REST API for an e-commerce store built with Express and MongoDB",
+  "description": "REST API for an e-commerce store built with Express and PostgreSQL",
   "main": "index.js",
   "engines": {
     "node": ">=20"
@@ -12,6 +12,9 @@
     "test": "node --test",
     "health": "node scripts/healthcheck.js",
     "docs:validate": "node scripts/validate-openapi.js",
+    "db:migrate": "flyway -configFiles=flyway.conf migrate",
+    "db:status": "flyway -configFiles=flyway.conf status",
+    "db:validate": "flyway -configFiles=flyway.conf validate",
     "audit": "npm audit --omit=dev"
   },
   "repository": {
@@ -33,11 +36,11 @@
     "express": "^4.18.2",
     "express-async-handler": "^1.2.0",
     "jsonwebtoken": "^9.0.0",
-    "mongoose": "^6.8.3",
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1",
     "node-fetch": "^2.6.7",
     "nodemailer": "^10.3.1",
+    "pg": "^8.23.1",
     "slugify": "^1.6.5",
     "swagger-ui-express": "^5.0.1"
   },

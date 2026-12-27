@@ -1,4 +1,3 @@
-const mongoose = require("mongoose");
 const multer = require("multer");
 const jwt = require("jsonwebtoken");
 
@@ -21,16 +20,27 @@ const translateError = (err) => {
         : err.message
     );
   }
-  if (err instanceof mongoose.Error.CastError) {
-    return ApiError.badRequest(`Invalid ${err.path}: ${err.value}`);
-  }
-  if (err instanceof mongoose.Error.ValidationError) {
-    const details = Object.values(err.errors).map((item) => item.message);
-    return ApiError.badRequest(details.join("; "), details);
-  }
-  if (err?.code === 11000) {
-    const field = Object.keys(err.keyPattern || {})[0] || "field";
+  // PostgreSQL errors carry a SQLSTATE `code`.
+  if (err?.code === "23505") {
+    // unique_violation
+    const field = (err.detail || err.constraint || "").match(/Key \(([^)]+)\)/)?.[1] || "field";
     return ApiError.conflict(`${field} already exists`);
+  }
+  if (err?.code === "22P02") {
+    // invalid_text_representation — e.g. a non-UUID value where a UUID is expected
+    return ApiError.badRequest(`Invalid value for ${err.column || "field"}`);
+  }
+  if (err?.code === "23514") {
+    // check_violation
+    return ApiError.badRequest(err.detail || err.message);
+  }
+  if (err?.code === "23503") {
+    // foreign_key_violation
+    return ApiError.badRequest(err.detail || "Referenced record does not exist");
+  }
+  if (err?.code === "22001") {
+    // string_data_right_truncation
+    return ApiError.badRequest(err.detail || "Value is too long for the column");
   }
   if (err instanceof jwt.JsonWebTokenError || err instanceof jwt.TokenExpiredError) {
     return ApiError.unauthorized("Invalid or expired token");

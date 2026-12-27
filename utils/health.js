@@ -1,7 +1,6 @@
-const mongoose = require("mongoose");
-
 const config = require("../config/env");
 const pkg = require("../package.json");
+const pool = require("../db/pool");
 
 const DB_STATES = ["disconnected", "connected", "connecting", "disconnecting"];
 const DEFAULT_DB_PING_TIMEOUT_MS = 2000;
@@ -15,17 +14,7 @@ const withTimeout = (promise, ms) => {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 };
 
-const getDatabaseStatus = () => {
-  const connection = mongoose.connection;
-  const readyState = connection.readyState;
-  return {
-    state: DB_STATES[readyState] || "unknown",
-    readyState,
-    connected: readyState === 1,
-    host: connection.host || null,
-    name: connection.name || null,
-  };
-};
+const getDatabaseStatus = () => pool.getDatabaseStatus();
 
 const getServiceStatus = () => ({
   name: pkg.name,
@@ -36,25 +25,20 @@ const getServiceStatus = () => ({
 });
 
 /**
- * Readiness = the process can serve useful traffic, i.e. MongoDB is reachable.
- * Liveness (`/api/health`, `/api/health/live`) only says the process is alive.
+ * Readiness = the process can serve useful traffic, i.e. PostgreSQL is
+ * reachable. Liveness (`/api/health`, `/api/health/live`) only says the
+ * process is alive.
  */
 const checkReadiness = async () => {
   const database = getDatabaseStatus();
-  if (!database.connected) {
+  if (!database.connected && database.state !== "connecting") {
     return { ready: false, database };
   }
 
-  // A stale connection can still report readyState === 1; a ping proves the
-  // socket really works. Skip it when no native db handle exists (unit tests).
-  if (!mongoose.connection.db?.admin) {
-    return { ready: true, database };
-  }
+  // A pooled connection can go stale; a `SELECT 1` proves the socket really
+  // works. The ping result is cached by the pool for the status endpoint.
   try {
-    await withTimeout(
-      Promise.resolve(mongoose.connection.db.admin().ping()),
-      DEFAULT_DB_PING_TIMEOUT_MS
-    );
+    await withTimeout(pool.ping(), DEFAULT_DB_PING_TIMEOUT_MS);
     database.ping = "ok";
     return { ready: true, database };
   } catch (error) {

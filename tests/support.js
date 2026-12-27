@@ -1,10 +1,11 @@
 /**
- * Test helpers. Models are stubbed at the method level so the suite exercises
- * real routing / controller code without needing a MongoDB server.
+ * Test helpers. Repositories are stubbed at the function level so the suite
+ * exercises real routing / controller code without needing a PostgreSQL
+ * server.
  */
-const mongoose = require("mongoose");
+const crypto = require("crypto");
 
-const User = require("../models/user-model/userModel");
+const userRepository = require("../db/repositories/userRepository");
 
 /** Replace a property for the lifetime of a single test. */
 const stub = (t, object, key, replacement) => {
@@ -15,57 +16,26 @@ const stub = (t, object, key, replacement) => {
   });
 };
 
-/**
- * A thenable that also exposes the Mongoose query chaining methods used by
- * the controllers, so `Model.find().select().populate()` works with stubs.
- */
-const chainable = (value) => {
-  const promise = Promise.resolve(value);
-  for (const method of [
-    "select",
-    "sort",
-    "skip",
-    "limit",
-    "populate",
-    "lean",
-    "setOptions",
-    "where",
-  ]) {
-    promise[method] = () => promise;
-  }
-  return promise;
-};
-
-const stubQuery = (t, Model, method, value) => {
-  const calls = [];
-  stub(t, Model, method, (...args) => {
-    calls.push(args);
-    return chainable(typeof value === "function" ? value(...args) : value);
-  });
-  return calls;
-};
-
-const objectId = () => new mongoose.Types.ObjectId();
+const uuid = () => crypto.randomUUID();
 
 const makeUser = (overrides = {}) => ({
-  _id: objectId(),
+  _id: uuid(),
   firstName: "Test",
   lastName: "User",
   email: "test@example.com",
   mobile: "0000000000",
   role: "user",
   isBlocked: false,
-  isPasswordMatched: async (password) => password === "correct-password",
   ...overrides,
 });
 
-/** Stub the auth middleware's User.findById lookup and return a valid token. */
+/** Stub the auth middleware's userRepository.findById lookup and return a token. */
 const authenticate = (t, overrides = {}) => {
   const { generateToken } = require("../utils/jwtToken");
   const user = makeUser(overrides);
+  stub(t, userRepository, "findById", async () => user);
   const token = generateToken(user._id);
-  stubQuery(t, User, "findById", user);
   return { user, token };
 };
 
-module.exports = { stub, stubQuery, chainable, objectId, makeUser, authenticate };
+module.exports = { stub, uuid, makeUser, authenticate };
