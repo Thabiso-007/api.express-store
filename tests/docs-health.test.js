@@ -8,34 +8,27 @@ process.env.NODE_ENV = "test";
 process.env.JWT_SECRET = "docs-test-secret";
 
 const request = require("supertest");
-const mongoose = require("mongoose");
 const SwaggerParser = require("@apidevtools/swagger-parser");
 
 const app = require("../app");
 const spec = require("../docs/openapi");
 const healthUtils = require("../utils/health");
+const pool = require("../db/pool");
 
-/** Shadow the prototype getter so readiness can be tested without Mongo. */
+/** Shadow the pool status so readiness can be tested without PostgreSQL. */
 const stubDbState = (t, value) => {
-  const connection = mongoose.connection;
-  Object.defineProperty(connection, "readyState", {
-    value,
-    writable: true,
-    configurable: true,
-  });
-  t.after(() => {
-    delete connection.readyState;
-  });
+  stub(t, pool, "getDatabaseStatus", () => value);
 };
 
-const stubDbHandle = (t, value) => {
-  const connection = mongoose.connection;
-  const hadOwn = Object.prototype.hasOwnProperty.call(connection, "db");
-  const descriptor = Object.getOwnPropertyDescriptor(connection, "db");
-  Object.defineProperty(connection, "db", { value, writable: true, configurable: true });
+const stubDbPing = (t, value) => {
+  stub(t, pool, "ping", value);
+};
+
+const stub = (t, object, key, replacement) => {
+  const original = object[key];
+  object[key] = replacement;
   t.after(() => {
-    if (hadOwn) Object.defineProperty(connection, "db", descriptor);
-    else delete connection.db;
+    object[key] = original;
   });
 };
 
@@ -199,8 +192,14 @@ test("liveness always succeeds and is not cached", async () => {
   assert.equal(typeof health.body.checks.database.state, "string");
 });
 
-test("readiness returns 503 when MongoDB is not connected", async (t) => {
-  stubDbState(t, 0); // nothing connects to Mongo in the test process
+test("readiness returns 503 when PostgreSQL is not connected", async (t) => {
+  stubDbState(t, {
+    state: "disconnected",
+    readyState: 0,
+    connected: false,
+    host: null,
+    name: null,
+  });
   const res = await request(app).get("/api/health/ready");
   assert.equal(res.status, 503);
   assert.equal(res.body.status, "unavailable");
@@ -208,8 +207,15 @@ test("readiness returns 503 when MongoDB is not connected", async (t) => {
   assert.equal(res.headers["cache-control"], "no-store");
 });
 
-test("readiness returns 200 when MongoDB is connected", async (t) => {
-  stubDbState(t, 1);
+test("readiness returns 200 when PostgreSQL is connected", async (t) => {
+  stubDbState(t, {
+    state: "connected",
+    readyState: 1,
+    connected: true,
+    host: "127.0.0.1",
+    name: "express_store",
+  });
+  stubDbPing(t, async () => [{ "?column?": 1 }]);
   const res = await request(app).get("/api/health/ready");
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.equal(res.body.status, "ready");
@@ -217,9 +223,15 @@ test("readiness returns 200 when MongoDB is connected", async (t) => {
 });
 
 test("readiness fails when the database ping fails", async (t) => {
-  stubDbState(t, 1);
-  stubDbHandle(t, {
-    admin: () => ({ ping: async () => { throw new Error("connection lost"); } }),
+  stubDbState(t, {
+    state: "connected",
+    readyState: 1,
+    connected: true,
+    host: "127.0.0.1",
+    name: "express_store",
+  });
+  stubDbPing(t, async () => {
+    throw new Error("connection lost");
   });
   const res = await request(app).get("/api/health/ready");
   assert.equal(res.status, 503);

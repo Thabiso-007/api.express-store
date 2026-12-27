@@ -2,12 +2,13 @@ const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 
-const User = require("../../models/user-model/userModel");
-const Cart = require("../../models/cart-model/cartModel");
-const Order = require("../../models/order-model/orderModel");
-const Coupon = require("../../models/coupon-model/couponModel");
-const Product = require("../../models/product-model/productModel");
-const { ORDER_STATUSES } = require("../../models/order-model/orderModel");
+const userRepository = require("../../db/repositories/userRepository");
+const orderRepository = require("../../db/repositories/orderRepository");
+const couponRepository = require("../../db/repositories/couponRepository");
+const productRepository = require("../../db/repositories/productRepository");
+const cartRepository = require("../../db/repositories/cartRepository");
+const wishlistRepository = require("../../db/repositories/wishlistRepository");
+const { ORDER_STATUSES } = orderRepository;
 const { generateToken } = require("../../utils/jwtToken");
 const { generateRefreshToken } = require("../../utils/refreshToken");
 const config = require("../../config/env");
@@ -22,8 +23,13 @@ const {
   parseIntInRange,
 } = require("../../utils/helpers");
 
-const SAFE_USER_FIELDS =
-  "-password -refreshToken -passwordResetToken -passwordResetExpires -__v";
+// Columns that must never be returned to clients.
+const SAFE_USER_EXCLUDE = [
+  "password",
+  "refresh_token",
+  "password_reset_token",
+  "password_reset_expires",
+];
 const WRITABLE_USER_FIELDS = ["firstName", "lastName", "email", "mobile"];
 const round2 = (value) => Math.round(value * 100) / 100;
 
@@ -72,10 +78,7 @@ const updateUserFields = async (id, payload) => {
     payload.email = normalizeEmail(payload.email);
     if (!isEmail(payload.email)) throw ApiError.badRequest("Invalid email address");
   }
-  const updated = await User.findByIdAndUpdate(id, payload, {
-    new: true,
-    runValidators: true,
-  }).select(SAFE_USER_FIELDS);
+  const updated = await userRepository.update(id, payload, { select: SAFE_USER_EXCLUDE });
   if (!updated) throw ApiError.notFound("User not found");
   return updated;
 };
@@ -84,12 +87,12 @@ const updateUserFields = async (id, payload) => {
 const loginWithPassword = async (req, res, requireAdmin) => {
   requireFields(req.body, ["email", "password"]);
   const email = normalizeEmail(req.body.email);
-  const found = await User.findOne({ email });
+  const found = await userRepository.findOne({ email });
   if (!found) throw ApiError.unauthorized("Invalid credentials");
 
   // This MUST be awaited: without await a Promise is truthy and *any*
   // password used to be accepted.
-  const matched = await found.isPasswordMatched(req.body.password);
+  const matched = await userRepository.isPasswordMatched(found.password, req.body.password);
   if (!matched) throw ApiError.unauthorized("Invalid credentials");
   if (found.isBlocked) throw ApiError.forbidden("This account has been blocked");
   if (requireAdmin && found.role !== "admin") {
@@ -97,7 +100,7 @@ const loginWithPassword = async (req, res, requireAdmin) => {
   }
 
   const refreshToken = generateRefreshToken(found._id);
-  await User.findByIdAndUpdate(found._id, { refreshToken });
+  await userRepository.update(found._id, { refreshToken });
   res.cookie("refreshToken", refreshToken, cookieOptions());
   res.status(200).json({
     ...publicUser(found),
@@ -118,12 +121,10 @@ const user = {
     payload.email = normalizeEmail(payload.email);
     payload.mobile = String(payload.mobile).trim();
 
-    const existing = await User.findOne({
-      $or: [{ email: payload.email }, { mobile: payload.mobile }],
-    });
+    const existing = await userRepository.existsWithEmailOrMobile(payload.email, payload.mobile);
     if (existing) throw ApiError.conflict("User already exists");
 
-    const newUser = await User.create(payload);
+    const newUser = await userRepository.create(payload);
     res.status(201).json(newUser);
   }),
 
@@ -134,9 +135,7 @@ const user = {
   logout: asyncHandler(async (req, res) => {
     const refreshToken = req.cookies?.refreshToken;
     if (refreshToken) {
-      // The original passed the token string as the *filter* to
-      // findOneAndUpdate, which never matched a document.
-      await User.updateOne({ refreshToken }, { $unset: { refreshToken: 1 } });
+      await userRepository.clearRefreshToken(refreshToken);
     }
     res.clearCookie("refreshToken", clearCookieOptions());
     res.status(204).end();
@@ -148,7 +147,7 @@ const user = {
     if (!refreshToken) {
       throw ApiError.unauthorized("No Refresh Token in Cookies");
     }
-    const found = await User.findOne({ refreshToken });
+    const found = await userRepository.findOne({ refresh_token: refreshToken });
     if (!found) {
       throw ApiError.forbidden("No refresh token is present in the database");
     }
@@ -169,14 +168,14 @@ const user = {
 
   // Admin only (protected in the router); never expose password hashes
   getAllUsers: asyncHandler(async (req, res) => {
-    const users = await User.find().select(SAFE_USER_FIELDS);
+    const users = await userRepository.findAll({ select: SAFE_USER_EXCLUDE });
     res.status(200).json(users);
   }),
 
   getSingleUser: asyncHandler(async (req, res) => {
     const id = assertObjectId(req.params.id, "user id");
     assertSelfOrAdmin(req, id);
-    const found = await User.findById(id).select(SAFE_USER_FIELDS);
+    const found = await userRepository.findById(id, { select: SAFE_USER_EXCLUDE });
     if (!found) throw ApiError.notFound("User not found");
     res.status(200).json(found);
   }),
@@ -184,7 +183,7 @@ const user = {
   deleteSingleUser: asyncHandler(async (req, res) => {
     const id = assertObjectId(req.params.id, "user id");
     assertSelfOrAdmin(req, id);
-    const deleted = await User.findByIdAndDelete(id);
+    const deleted = await userRepository.remove(id);
     if (!deleted) throw ApiError.notFound("User not found");
     res.status(200).json(deleted);
   }),
@@ -212,21 +211,22 @@ const user = {
     if (!["user", "admin"].includes(role)) {
       throw ApiError.badRequest("role must be either 'user' or 'admin'");
     }
-    const updated = await User.findByIdAndUpdate(id, { role }, {
-      new: true,
-      runValidators: true,
-    }).select(SAFE_USER_FIELDS);
+    const updated = await userRepository.update(
+      id,
+      { role },
+      { select: SAFE_USER_EXCLUDE }
+    );
     if (!updated) throw ApiError.notFound("User not found");
     res.status(200).json(updated);
   }),
 
   saveAddress: asyncHandler(async (req, res) => {
     requireFields(req.body, ["address"]);
-    const updated = await User.findByIdAndUpdate(
+    const updated = await userRepository.update(
       req.user._id,
       { address: req.body.address },
-      { new: true, runValidators: true }
-    ).select(SAFE_USER_FIELDS);
+      { select: SAFE_USER_EXCLUDE }
+    );
     if (!updated) throw ApiError.notFound("User not found");
     res.status(200).json(updated);
   }),
@@ -236,14 +236,14 @@ const user = {
     if (String(id) === String(req.user._id)) {
       throw ApiError.badRequest("You cannot block your own account");
     }
-    const blocked = await User.findByIdAndUpdate(id, { isBlocked: true }, { new: true });
+    const blocked = await userRepository.update(id, { isBlocked: true });
     if (!blocked) throw ApiError.notFound("User not found");
     res.status(200).json({ message: "User blocked", user: publicUser(blocked) });
   }),
 
   unblockUser: asyncHandler(async (req, res) => {
     const id = assertObjectId(req.params.id, "user id");
-    const unblocked = await User.findByIdAndUpdate(id, { isBlocked: false }, { new: true });
+    const unblocked = await userRepository.update(id, { isBlocked: false });
     if (!unblocked) throw ApiError.notFound("User not found");
     res.status(200).json({ message: "User unblocked", user: publicUser(unblocked) });
   }),
@@ -251,14 +251,17 @@ const user = {
   updatePassword: asyncHandler(async (req, res) => {
     requireFields(req.body, ["password"]);
     assertNonEmptyPassword(req.body.password);
-    const found = await User.findById(req.user._id);
+    const found = await userRepository.findById(req.user._id);
     if (!found) throw ApiError.notFound("User not found");
     if (req.body.currentPassword) {
-      const matched = await found.isPasswordMatched(req.body.currentPassword);
+      const matched = await userRepository.isPasswordMatched(
+        found.password,
+        req.body.currentPassword
+      );
       if (!matched) throw ApiError.unauthorized("Current password is incorrect");
     }
-    found.password = req.body.password;
-    await found.save(); // pre-save hook hashes exactly once
+    // The repository hashes the password and stamps password_changed_at.
+    await userRepository.update(req.user._id, { password: req.body.password });
     res.status(200).json({ message: "Password updated", user: publicUser(found) });
   }),
 
@@ -269,11 +272,14 @@ const user = {
     const success = {
       message: "If an account exists for that email, a reset link has been sent",
     };
-    const found = await User.findOne({ email });
+    const found = await userRepository.findOne({ email });
     if (!found) return res.status(200).json(success);
 
-    const resetToken = found.createPasswordResetToken();
-    await found.save();
+    const { resetToken, hashedToken, expires } = userRepository.createPasswordResetToken();
+    await userRepository.update(found._id, {
+      passwordResetToken: hashedToken,
+      passwordResetExpires: expires,
+    });
     const baseUrl = config.app_url.replace(/\/+$/, "");
     const resetUrl = `${baseUrl}/reset-password/${encodeURIComponent(resetToken)}`;
     const html =
@@ -292,32 +298,24 @@ const user = {
   resetPassword: asyncHandler(async (req, res) => {
     requireFields(req.body, ["password"]);
     assertNonEmptyPassword(req.body.password);
-    const hashedToken = crypto
-      .createHash("sha256")
-      .update(String(req.params.token))
-      .digest("hex");
-    const found = await User.findOne({
-      passwordResetToken: hashedToken,
-      passwordResetExpires: { $gt: Date.now() },
-    });
+    const ok = await userRepository.resetPasswordWithToken(
+      req.params.token,
+      req.body.password
+    );
     // The original sent a response here but did not return, then dereferenced
     // `user.password` on null and crashed the process.
-    if (!found) throw ApiError.badRequest("Token expired, please try again later");
-
-    found.password = req.body.password;
-    found.passwordResetToken = undefined;
-    found.passwordResetExpires = undefined;
-    await found.save();
+    if (!ok) throw ApiError.badRequest("Token expired, please try again later");
     res.status(200).json({ message: "Password reset successful" });
   }),
 
-  // Schema field is `wishlist`; the old `populate('wishList')` never populated
+  // Wishlist is a relational table; return the user with products attached.
   getWishList: asyncHandler(async (req, res) => {
-    const found = await User.findById(req.user._id)
-      .populate("wishlist")
-      .select(SAFE_USER_FIELDS);
+    const found = await userRepository.findById(req.user._id, {
+      select: SAFE_USER_EXCLUDE,
+    });
     if (!found) throw ApiError.notFound("User not found");
-    res.status(200).json(found);
+    const wishlist = await wishlistRepository.findProducts(req.user._id);
+    res.status(200).json({ ...found, wishlist });
   }),
 
   // Add/update a cart item. Price is read from the DB, never trusted from the
@@ -330,43 +328,39 @@ const user = {
       min: 1,
       max: 999,
     });
-    const color = req.body.color
+    const colorId = req.body.color
       ? assertObjectId(req.body.color, "color id")
       : undefined;
-    const foundProduct = await Product.findById(productId);
+    const foundProduct = await productRepository.findById(productId);
     if (!foundProduct) throw ApiError.notFound("Product not found");
     if (Number(foundProduct.quantity) < quantity) {
       throw ApiError.badRequest("Insufficient stock");
     }
 
-    const filter = { userId: req.user._id, productId, color };
-    const cartItem = await Cart.findOneAndUpdate(
-      filter,
-      { $set: { price: Number(foundProduct.price), quantity } },
-      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
-    );
+    const cartItem = await cartRepository.upsert({
+      userId: req.user._id,
+      productId,
+      colorId,
+      price: Number(foundProduct.price),
+      quantity,
+    });
     res.status(201).json(cartItem);
   }),
 
   getUserCart: asyncHandler(async (req, res) => {
     // findOne() returned only a single cart line; a cart has many lines.
-    const cart = await Cart.find({ userId: req.user._id })
-      .populate("productId")
-      .populate("color");
+    const cart = await cartRepository.findByUser(req.user._id);
     res.status(200).json(cart);
   }),
 
   emptyCart: asyncHandler(async (req, res) => {
-    const result = await Cart.deleteMany({ userId: req.user._id });
-    res.status(200).json({ deletedCount: result?.deletedCount ?? 0, success: true });
+    const deletedCount = await cartRepository.removeAllForUser(req.user._id);
+    res.status(200).json({ deletedCount, success: true });
   }),
 
   deleteProductFromCart: asyncHandler(async (req, res) => {
     const cartItemId = assertObjectId(req.params.cartItemId, "cart item id");
-    const removed = await Cart.findOneAndDelete({
-      _id: cartItemId,
-      userId: req.user._id,
-    });
+    const removed = await cartRepository.removeOne(cartItemId, req.user._id);
     if (!removed) throw ApiError.notFound("Cart item not found");
     res.status(200).json(removed);
   }),
@@ -379,25 +373,24 @@ const user = {
       min: 1,
       max: 999,
     });
-    const cartItem = await Cart.findOne({
-      _id: cartItemId,
-      userId: req.user._id,
-    });
+    const cartItem = await cartRepository.updateQuantity(
+      cartItemId,
+      req.user._id,
+      quantity
+    );
     if (!cartItem) throw ApiError.notFound("Cart item not found");
-    cartItem.quantity = quantity;
-    await cartItem.save();
     res.status(200).json(cartItem);
   }),
 
   applyCoupon: asyncHandler(async (req, res) => {
     requireFields(req.body, ["coupon"]);
     const name = String(req.body.coupon).trim().toUpperCase();
-    const coupon = await Coupon.findOne({ name });
+    const coupon = await couponRepository.findByName(name);
     if (!coupon) throw ApiError.notFound("Coupon not found");
     if (new Date(coupon.expiry).getTime() < Date.now()) {
       throw ApiError.badRequest("This coupon has expired");
     }
-    const items = await Cart.find({ userId: req.user._id });
+    const items = await cartRepository.findPricesByUser(req.user._id);
     const cartTotal = round2(
       items.reduce((sum, item) => sum + Number(item.price) * Number(item.quantity), 0)
     );
@@ -448,7 +441,7 @@ const user = {
       return { productId, quantity, color: item.color };
     });
 
-    const products = await Product.find({ _id: { $in: [...quantities.keys()] } });
+    const products = await productRepository.findByIds([...quantities.keys()]);
     const productMap = new Map(products.map((p) => [String(p._id), p]));
     for (const [productId, quantity] of quantities) {
       const found = productMap.get(productId);
@@ -459,8 +452,8 @@ const user = {
     }
 
     const orderItems = rawItems.map((item) => ({
-      product: item.productId,
-      ...(item.color ? { color: item.color } : {}),
+      productId: item.productId,
+      ...(item.color ? { colorId: item.color } : {}),
       quantity: item.quantity,
       price: Number(productMap.get(item.productId).price),
     }));
@@ -471,9 +464,9 @@ const user = {
     let totalPriceAfterDiscount = totalPrice;
     let appliedCoupon;
     if (req.body.coupon) {
-      const coupon = await Coupon.findOne({
-        name: String(req.body.coupon).trim().toUpperCase(),
-      });
+      const coupon = await couponRepository.findByName(
+        String(req.body.coupon).trim().toUpperCase()
+      );
       if (!coupon) throw ApiError.notFound("Coupon not found");
       if (new Date(coupon.expiry).getTime() < Date.now()) {
         throw ApiError.badRequest("This coupon has expired");
@@ -484,46 +477,35 @@ const user = {
       appliedCoupon = coupon.name;
     }
 
-    const order = await Order.create({
-      user: req.user._id,
-      shippingInfo,
-      orderItems,
-      totalPrice,
-      totalPriceAfterDiscount,
-      ...(appliedCoupon ? { coupon: appliedCoupon } : {}),
-      paymentInfo: pick(req.body.paymentInfo || {}, [
-        "paypalOrderId",
-        "paypalPaymentId",
-        "razorpayOrderId",
-        "razorpayPaymentId",
-        "method",
-      ]),
-    });
-
-    await Product.bulkWrite(
-      [...quantities.entries()].map(([productId, quantity]) => ({
-        updateOne: {
-          filter: { _id: productId },
-          update: { $inc: { quantity: -quantity, sold: quantity } },
-        },
-      }))
+    const order = await orderRepository.createOrder(
+      {
+        userId: req.user._id,
+        shippingInfo,
+        orderItems,
+        totalPrice,
+        totalPriceAfterDiscount,
+        ...(appliedCoupon ? { coupon: appliedCoupon } : {}),
+        paymentInfo: pick(req.body.paymentInfo || {}, [
+          "paypalOrderId",
+          "paypalPaymentId",
+          "razorpayOrderId",
+          "razorpayPaymentId",
+          "method",
+        ]),
+      },
+      quantities
     );
-    await Cart.deleteMany({ userId: req.user._id });
 
     res.status(201).json({ order, success: true });
   }),
 
   getOrders: asyncHandler(async (req, res) => {
-    const orders = await Order.find({ user: req.user._id })
-      .sort("-createdAt")
-      .populate("orderItems.product");
+    const orders = await orderRepository.findByUser(req.user._id);
     res.status(200).json(orders);
   }),
 
   getAllOrders: asyncHandler(async (req, res) => {
-    const orders = await Order.find()
-      .sort("-createdAt")
-      .populate("user", "firstName lastName email");
+    const orders = await orderRepository.findAll();
     res.status(200).json(orders);
   }),
 
@@ -535,10 +517,7 @@ const user = {
         `orderStatus must be one of: ${ORDER_STATUSES.join(", ")}`
       );
     }
-    const updated = await Order.findByIdAndUpdate(id, { orderStatus }, {
-      new: true,
-      runValidators: true,
-    });
+    const updated = await orderRepository.updateStatus(id, orderStatus);
     if (!updated) throw ApiError.notFound("Order not found");
     res.status(200).json(updated);
   }),

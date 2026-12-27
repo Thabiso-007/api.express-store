@@ -4,7 +4,6 @@ const assert = require("node:assert/strict");
 process.env.NODE_ENV = "test";
 process.env.JWT_SECRET = "unit-test-secret";
 
-const mongoose = require("mongoose");
 const multer = require("multer");
 const bcrypt = require("bcryptjs");
 
@@ -22,21 +21,10 @@ const { generateToken, verifyToken } = require("../utils/jwtToken");
 const { generateRefreshToken } = require("../utils/refreshToken");
 const { translateError, errorHandler } = require("../middleware/errorHandler");
 const config = require("../config/env");
-
-const User = require("../models/user-model/userModel");
-const Product = require("../models/product-model/productModel");
-const Blog = require("../models/blog-model/blogModel");
-const Color = require("../models/color-model/colorModel");
-const Order = require("../models/order-model/orderModel");
-const { ORDER_STATUSES } = require("../models/order-model/orderModel");
+const userRepository = require("../db/repositories/userRepository");
 const cloudinaryUtil = require("../utils/cloudinary");
 
-const runPreSaveHooks = (doc) =>
-  new Promise((resolve, reject) =>
-    doc.$__schema.s.hooks.execPre("save", doc, (error) =>
-      error ? reject(error) : resolve()
-    )
-  );
+const sampleUuid = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 test("ApiError factories carry the right status codes", () => {
   assert.equal(ApiError.badRequest().statusCode, 400);
@@ -47,10 +35,10 @@ test("ApiError factories carry the right status codes", () => {
   assert.equal(ApiError.badGateway().statusCode, 502);
 });
 
-test("helpers validate ids, whitelist fields and bound integers", () => {
-  const id = new mongoose.Types.ObjectId().toString();
-  assert.equal(isValidId(id), true);
-  assert.equal(assertObjectId(id), id);
+test("helpers validate UUID ids, whitelist fields and bound integers", () => {
+  assert.equal(isValidId(sampleUuid), true);
+  assert.equal(assertObjectId(sampleUuid), sampleUuid);
+  assert.equal(isValidId("save-address"), false);
   assert.throws(() => assertObjectId("save-address"), /Invalid/);
 
   assert.deepEqual(
@@ -65,29 +53,30 @@ test("helpers validate ids, whitelist fields and bound integers", () => {
   assert.equal(normalizeEmail("  USER@Example.COM "), "user@example.com");
 });
 
-test("buildProductQuery builds safe filters and pagination defaults", () => {
+test("buildProductQuery builds safe SQL filters and pagination defaults", () => {
   const defaults = buildProductQuery({});
-  assert.deepEqual(defaults.filter, {});
+  assert.equal(defaults.where, "1=1");
+  assert.deepEqual(defaults.params, []);
   assert.equal(defaults.page, 1);
   assert.equal(defaults.limit, 12);
-  assert.equal(defaults.skip, 0);
-  assert.equal(defaults.sort, "-createdAt");
+  assert.equal(defaults.offset, 0);
+  assert.equal(defaults.orderBy, "created_at DESC");
 
   // Express (qs parser) turns ?price[gte]=10 into { price: { gte: '10' } }.
   const built = buildProductQuery({
     price: { gte: "10" },
     category: "shoes",
     sort: "-price,title",
-    fields: "title,price",
     page: "2",
     limit: "5",
   });
-  assert.deepEqual(built.filter.price, { $gte: 10 });
-  assert.equal(built.filter.category, "shoes");
-  assert.equal(built.sort, "-price title");
-  assert.equal(built.fields, "title price");
-  assert.equal(built.skip, 5);
+  assert.match(built.where, /"price" >= \$1/);
+  assert.equal(built.params[0], 10);
+  assert.match(built.where, /"category" = \$2/);
+  assert.equal(built.params[1], "shoes");
+  assert.equal(built.orderBy, '"price" DESC, "title" ASC');
   assert.equal(built.limit, 5);
+  assert.equal(built.offset, 5);
 
   assert.throws(() => buildProductQuery({ $where: "1" }), /Invalid filter/);
   assert.throws(() => buildProductQuery({ unknown: "1" }), /Unknown filter/);
@@ -97,77 +86,28 @@ test("buildProductQuery builds safe filters and pagination defaults", () => {
 });
 
 test("access and refresh tokens are signed with the configured secret", () => {
-  const id = new mongoose.Types.ObjectId().toString();
-  const decoded = verifyToken(generateToken(id));
-  assert.equal(decoded.id, id);
+  const decoded = verifyToken(generateToken(sampleUuid));
+  assert.equal(decoded.id, sampleUuid);
   assert.equal(
-    require("jsonwebtoken").verify(generateRefreshToken(id), config.jwt_secret).id,
-    id
+    require("jsonwebtoken").verify(generateRefreshToken(sampleUuid), config.jwt_secret).id,
+    sampleUuid
   );
   assert.throws(() => verifyToken("not-a-token"));
 });
 
-test("user model: save hook only hashes modified passwords", async () => {
-  const hash = await bcrypt.hash("secret", 10);
-  const doc = User.hydrate({
-    _id: new mongoose.Types.ObjectId(),
-    firstName: "A",
-    lastName: "B",
-    email: "a@b.com",
-    mobile: "123",
-    password: hash,
-  });
-
-  // Regression: the old hook forgot `return next()` and re-hashed every save,
-  // permanently locking the user out.
-  await runPreSaveHooks(doc);
-  assert.equal(doc.password, hash);
-  assert.equal(await doc.isPasswordMatched("secret"), true);
-  assert.equal(await doc.isPasswordMatched("wrong"), false);
-
-  doc.password = "new-secret";
-  await runPreSaveHooks(doc);
-  assert.notEqual(doc.password, "new-secret");
-  assert.equal(await doc.isPasswordMatched("new-secret"), true);
-  assert.ok(doc.passwordChangedAt instanceof Date || typeof doc.passwordChangedAt === "number");
+test("user repository hashes passwords and matches them", async () => {
+  const hash = await userRepository.hashPassword("secret");
+  assert.notEqual(hash, "secret");
+  assert.equal(await userRepository.isPasswordMatched(hash, "secret"), true);
+  assert.equal(await userRepository.isPasswordMatched(hash, "wrong"), false);
 });
 
-test("user model: toJSON never serialises credentials", () => {
-  const doc = new User({
-    firstName: "A",
-    lastName: "B",
-    email: "a@b.com",
-    mobile: "123",
-    password: "hashed",
-    refreshToken: "refresh",
-    passwordResetToken: "reset",
-  });
-  const json = doc.toJSON();
-  for (const key of ["password", "refreshToken", "passwordResetToken", "passwordResetExpires"]) {
-    assert.equal(Object.prototype.hasOwnProperty.call(json, key), false, `${key} leaked`);
-  }
-});
-
-test("user model: password reset token expires in 10 minutes", () => {
-  const doc = new User({
-    firstName: "A", lastName: "B", email: "a@b.com", mobile: "1", password: "hashed",
-  });
-  const token = doc.createPasswordResetToken();
-  assert.match(token, /^[a-f0-9]{64}$/);
-  const expected = require("crypto").createHash("sha256").update(token).digest("hex");
-  assert.equal(doc.passwordResetToken, expected);
-  const remaining = new Date(doc.passwordResetExpires).getTime() - Date.now();
+test("user repository password reset token expires in 10 minutes", () => {
+  const { resetToken, hashedToken, expires } = userRepository.createPasswordResetToken();
+  assert.match(resetToken, /^[a-f0-9]{64}$/);
+  assert.equal(hashedToken, userRepository.hashResetToken(resetToken));
+  const remaining = new Date(expires).getTime() - Date.now();
   assert.ok(remaining > 9 * 60 * 1000 && remaining <= 10 * 60 * 1000);
-});
-
-test("models: schema option and field type mistakes are fixed", () => {
-  assert.equal(Product.schema.path("totalrating").instance, "Number");
-  assert.ok(Product.schema.path("ratings").schema.path("postedby"));
-  assert.equal(Blog.schema.options.timestamps, true);
-  assert.equal(Blog.schema.path("images").instance, "Array");
-  assert.equal(Color.schema.options.timestamps, true);
-  assert.equal(typeof Order.schema.path("paidAt").default, "function");
-  assert.ok(ORDER_STATUSES.includes("Delivered"));
 });
 
 test("cloudinary util exports the alias the controllers used to import", () => {
@@ -176,15 +116,22 @@ test("cloudinary util exports the alias the controllers used to import", () => {
   assert.equal(cloudinaryUtil.cloudinaryUploads, cloudinaryUtil.cloudinaryUploadImg);
 });
 
-test("error handler maps Mongoose / multer / duplicate errors", () => {
-  assert.equal(
-    translateError(new mongoose.Error.CastError("ObjectId", "abc", "_id")).statusCode,
-    400
-  );
-  const validationError = new mongoose.Error.ValidationError();
-  validationError.errors = { title: { message: "title is required" } };
-  assert.equal(translateError(validationError).message, "title is required");
-  assert.equal(translateError({ code: 11000, keyPattern: { email: 1 } }).statusCode, 409);
+test("error handler maps PostgreSQL / multer errors", () => {
+  const uniqueViolation = new Error("duplicate key");
+  uniqueViolation.code = "23505";
+  uniqueViolation.detail = "Key (email)=(a@b.com) already exists.";
+  assert.equal(translateError(uniqueViolation).statusCode, 409);
+
+  const invalidUuid = new Error("invalid input syntax for type uuid");
+  invalidUuid.code = "22P02";
+  invalidUuid.column = "id";
+  assert.equal(translateError(invalidUuid).statusCode, 400);
+
+  const checkViolation = new Error("check violation");
+  checkViolation.code = "23514";
+  checkViolation.detail = "discount must be between 1 and 100";
+  assert.equal(translateError(checkViolation).message, "discount must be between 1 and 100");
+
   assert.equal(translateError(new multer.MulterError("LIMIT_FILE_SIZE")).statusCode, 413);
   assert.equal(translateError(ApiError.notFound("x")).statusCode, 404);
   assert.equal(translateError(new Error("unknown")), null);

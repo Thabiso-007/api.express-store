@@ -1,53 +1,43 @@
-const mongoose = require("mongoose");
-
 const config = require("../env");
-
-let connectionPromise = null;
+const pool = require("../../db/pool");
 
 /**
- * Connect to MongoDB. The promise is memoised so serverless invocations that
- * reuse the same process do not open a new connection on every request.
+ * Initialise the PostgreSQL connection pool. The pool itself is lazy (see
+ * db/pool.js), so this only verifies the database is reachable and caches
+ * the result for the health endpoint. The promise is memoised so serverless
+ * invocations that reuse the same process do not re-verify on every call.
  */
-const dbConnection = async () => {
-  // Avoid unknown-field queries being silently dropped (and the Mongoose 6
-  // deprecation warning) regardless of which entry point loaded the models.
-  mongoose.set("strictQuery", false);
+let connectionPromise = null;
 
+const dbConnection = async () => {
   if (!config.db_connection) {
     throw new Error(
-      "MONGO_URI is not configured. Set it in your .env file (see .env.example)."
+      "DATABASE_URL is not configured. Set it in your .env file (see .env.example)."
     );
   }
 
-  // Mongoose keeps a single connection per process; 1 = connected.
-  if (mongoose.connection.readyState === 1) {
-    return mongoose.connection;
+  if (connectionPromise) {
+    return connectionPromise;
   }
 
-  if (!connectionPromise) {
-    connectionPromise = mongoose
-      .connect(config.db_connection, {
-        serverSelectionTimeoutMS: 10000,
-      })
-      .then((conn) => {
-        console.log(`Database connected: ${conn.connection.host}`);
-        return conn.connection;
-      })
-      .catch((error) => {
-        connectionPromise = null; // allow a later retry
-        console.error(`Database not connected: ${error.message}`);
-        throw error;
-      });
-  }
+  connectionPromise = pool
+    .ping()
+    .then(() => {
+      console.log(`Database connected: ${config.db_host || config.db_connection}`);
+      return true;
+    })
+    .catch((error) => {
+      connectionPromise = null; // allow a later retry
+      console.error(`Database not connected: ${error.message}`);
+      throw error;
+    });
 
   return connectionPromise;
 };
 
 const disconnect = async () => {
   connectionPromise = null;
-  if (mongoose.connection.readyState !== 0) {
-    await mongoose.disconnect();
-  }
+  await pool.disconnect();
 };
 
 module.exports = dbConnection;

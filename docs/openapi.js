@@ -43,7 +43,7 @@ const publicSecurity = [];
 const ok = (description, schema) => ({ 200: jsonResponse(description, schema) });
 const created = (description, schema) => ({ 201: jsonResponse(description, schema) });
 
-const idParam = (name = "id", description = "MongoDB ObjectId (24 hex characters)") => ({
+const idParam = (name = "id", description = "PostgreSQL UUID") => ({
   name,
   in: "path",
   required: true,
@@ -149,7 +149,7 @@ REST API for an e-commerce store (users, products, blogs, carts, orders, coupons
 
 ### Health
 - \`GET /api/health/live\` — liveness, always 200 while the process is up.
-- \`GET /api/health/ready\` — readiness, 200 only when MongoDB is reachable, otherwise **503**.
+- \`GET /api/health/ready\` — readiness, 200 only when PostgreSQL is reachable, otherwise **503**.
 - \`/status\` — a human-friendly, auto-refreshing status page.
 
 ### Errors
@@ -225,7 +225,7 @@ All errors share \`{ "message": "..." }\` (plus optional \`details\` and, outsid
         tags: ["System"],
         summary: "Combined health (always 200 while the process is alive)",
         description:
-          "Reports process status plus the current MongoDB connection state. Use `/api/health/ready` when a monitor must fail on database outages.",
+          "Reports process status plus the current PostgreSQL connection state. Use `/api/health/ready` when a monitor must fail on database outages.",
         operationId: "getHealth",
         security: publicSecurity,
         responses: { ...ok("Process is alive", ref("Health")) },
@@ -245,7 +245,7 @@ All errors share \`{ "message": "..." }\` (plus optional \`details\` and, outsid
       get: {
         tags: ["System"],
         summary: "Readiness probe",
-        description: "Returns **200** when MongoDB is connected (and answers a ping), **503** otherwise.",
+        description: "Returns **200** when PostgreSQL is connected (and answers a ping), **503** otherwise.",
         operationId: "getReadiness",
         security: publicSecurity,
         responses: {

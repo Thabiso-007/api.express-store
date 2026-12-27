@@ -32,7 +32,7 @@ const health = (req, res) => {
   });
 };
 
-/** Readiness: 200 only when MongoDB is reachable, otherwise 503. */
+/** Readiness: 200 only when PostgreSQL is reachable, otherwise 503. */
 const ready = asyncHandler(async (req, res) => {
   const { ready: isReady, database, error } = await checkReadiness();
   noStore(res).status(isReady ? 200 : 503).json({
@@ -101,7 +101,7 @@ const statusPage = (req, res) => {
       <span class="badge pending" id="db-badge">checking</span>
     </div>
     <div class="meta">
-      <div>MongoDB state<strong id="db-detail">&mdash;</strong></div>
+      <div>PostgreSQL state<strong id="db-detail">&mdash;</strong></div>
       <div>Host<strong id="db-host">&mdash;</strong></div>
       <div>Ping<strong id="db-ping">&mdash;</strong></div>
     </div>
@@ -127,7 +127,7 @@ curl -i HEALTH_READY_URL   # 200 = ready, 503 = database down</pre>
     <pre>npm run health</pre>
   </div>
 
-  <footer>If this page does not load at all, the process is down. A green process badge with a red database badge means the API is up but MongoDB is unreachable.</footer>
+  <footer>If this page does not load at all, the process is down. A green process badge with a red database badge means the API is up but PostgreSQL is unreachable.</footer>
 </main>
 <script>
   var HEALTH_URL = "/api/health/live";
@@ -163,7 +163,7 @@ curl -i HEALTH_READY_URL   # 200 = ready, 503 = database down</pre>
       var d = await rr.json();
       var db = d.checks && d.checks.database ? d.checks.database : {};
       var ready = rr.ok && d.status === "ready";
-      text("db-state", ready ? "Connected" : (db.state === "connecting" ? "Connecting to MongoDB" : "Unavailable"));
+      text("db-state", ready ? "Connected" : (db.state === "connecting" ? "Connecting to PostgreSQL" : "Unavailable"));
       badge("db-badge", ready ? "up" : (db.state === "connecting" ? "connecting" : "down"), ready ? "up" : (db.state === "connecting" ? "warn" : "down"));
       text("db-detail", db.state);
       text("db-host", db.host);

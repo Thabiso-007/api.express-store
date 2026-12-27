@@ -1,7 +1,7 @@
 const asyncHandler = require("express-async-handler");
 const jwt = require("jsonwebtoken");
 
-const User = require("../models/user-model/userModel");
+const userRepository = require("../db/repositories/userRepository");
 const config = require("../config/env");
 const ApiError = require("../utils/apiError");
 const { isValidId } = require("../utils/helpers");
@@ -32,7 +32,7 @@ const authMiddleWare = asyncHandler(async (req, res, next) => {
     throw ApiError.unauthorized("Invalid token payload");
   }
 
-  const user = await User.findById(decoded.id);
+  const user = await userRepository.findById(decoded.id);
   if (!user) {
     throw ApiError.unauthorized("The user belonging to this token no longer exists");
   }

@@ -1,7 +1,7 @@
 const createCrudController = require("../../utils/crudController");
-const Category = require("../../models/category-model/categoryModel");
+const categoryRepository = require("../../db/repositories/categoryRepository");
 
-const category = createCrudController(Category, {
+const category = createCrudController(categoryRepository, {
   label: "Category",
   fields: ["title"],
 });

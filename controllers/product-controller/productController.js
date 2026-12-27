@@ -2,8 +2,9 @@ const asyncHandler = require("express-async-handler");
 const slugify = require("slugify");
 const crypto = require("crypto");
 
-const Product = require("../../models/product-model/productModel");
-const User = require("../../models/user-model/userModel");
+const productRepository = require("../../db/repositories/productRepository");
+const userRepository = require("../../db/repositories/userRepository");
+const wishlistRepository = require("../../db/repositories/wishlistRepository");
 const { cloudinaryUploadImg } = require("../../utils/cloudinary");
 const ApiError = require("../../utils/apiError");
 const {
@@ -28,13 +29,11 @@ const WRITABLE_FIELDS = [
 
 const makeSlug = (title) => slugify(String(title), { lower: true, strict: true });
 
-/** Avoid E11000 when two products share a title. */
+/** Avoid unique-slug collisions when two products share a title. */
 const uniqueSlug = async (title, excludeId) => {
   const base = makeSlug(title);
-  const filter = { slug: base };
-  if (excludeId) filter._id = { $ne: excludeId };
-  const existing = await Product.findOne(filter).select("_id");
-  return existing ? `${base}-${crypto.randomBytes(3).toString("hex")}` : base;
+  const existingId = await productRepository.findBySlug(base, excludeId);
+  return existingId ? `${base}-${crypto.randomBytes(3).toString("hex")}` : base;
 };
 
 const product = {
@@ -50,23 +49,18 @@ const product = {
     ]);
     const payload = pick(req.body, WRITABLE_FIELDS);
     payload.slug = await uniqueSlug(payload.title);
-    const newProduct = await Product.create(payload);
+    const newProduct = await productRepository.create(payload);
     res.status(201).json(newProduct);
   }),
 
-  // Get all products (filtering, sorting, projection, pagination)
+  // Get all products (filtering, sorting, pagination)
   getAllProducts: asyncHandler(async (req, res) => {
-    const { filter, sort, fields, skip, limit, page } = buildProductQuery(req.query);
-    const total = await Product.countDocuments(filter);
-    if (page > 1 && skip >= total) {
+    const { where, params, orderBy, limit, offset, page } = buildProductQuery(req.query);
+    const total = await productRepository.count({ where, params });
+    if (page > 1 && offset >= total) {
       throw ApiError.notFound("This page does not exist");
     }
-    const products = await Product.find(filter)
-      .sort(sort)
-      .select(fields)
-      .skip(skip)
-      .limit(limit)
-      .populate("color");
+    const products = await productRepository.findAll({ where, params, orderBy, limit, offset });
 
     res.set("X-Total-Count", String(total));
     res.set("X-Total-Pages", String(Math.max(1, Math.ceil(total / limit))));
@@ -76,7 +70,7 @@ const product = {
   // Get a product
   getSingleProduct: asyncHandler(async (req, res) => {
     const id = assertObjectId(req.params.id, "product id");
-    const found = await Product.findById(id).populate("color");
+    const found = await productRepository.findById(id);
     if (!found) throw ApiError.notFound("Product not found");
     res.status(200).json(found);
   }),
@@ -89,12 +83,7 @@ const product = {
       throw ApiError.badRequest("No updatable fields supplied");
     }
     if (payload.title) payload.slug = await uniqueSlug(payload.title, id);
-    // `findOneAndUpdate(id, ...)` passed a string as the filter and never
-    // updated anything. Use findByIdAndUpdate with validators enabled.
-    const updated = await Product.findByIdAndUpdate(id, payload, {
-      new: true,
-      runValidators: true,
-    });
+    const updated = await productRepository.update(id, payload);
     if (!updated) throw ApiError.notFound("Product not found");
     res.status(200).json(updated);
   }),
@@ -102,7 +91,7 @@ const product = {
   // Delete product
   deleteProduct: asyncHandler(async (req, res) => {
     const id = assertObjectId(req.params.id, "product id");
-    const deleted = await Product.findByIdAndDelete(id);
+    const deleted = await productRepository.remove(id);
     if (!deleted) throw ApiError.notFound("Product not found");
     res.status(200).json(deleted);
   }),
@@ -111,24 +100,19 @@ const product = {
   addToWishList: asyncHandler(async (req, res) => {
     requireFields(req.body, ["prodId"]);
     const prodId = assertObjectId(req.body.prodId, "product id");
-    if (!(await Product.findById(prodId).select("_id"))) {
+    if (!(await productRepository.findById(prodId))) {
       throw ApiError.notFound("Product not found");
     }
     const userId = req.user._id;
-    const user = await User.findById(userId).select("wishlist");
+    const user = await userRepository.findById(userId);
     if (!user) throw ApiError.notFound("User not found");
 
-    const alreadyAdded = (user.wishlist || []).some(
+    const alreadyAdded = (await wishlistRepository.findProductIds(userId)).some(
       (id) => asId(id) === String(prodId)
     );
-    const updated = await User.findByIdAndUpdate(
-      userId,
-      alreadyAdded
-        ? { $pull: { wishlist: prodId } }
-        : { $addToSet: { wishlist: prodId } },
-      { new: true }
-    );
-    res.status(200).json(updated);
+    const added = await wishlistRepository.toggle(userId, prodId);
+    const updated = { ...user, wishlist: await wishlistRepository.findProductIds(userId) };
+    res.status(200).json({ ...updated, alreadyAdded, added });
   }),
 
   // Rate a product (one rating per user)
@@ -139,7 +123,7 @@ const product = {
       throw ApiError.badRequest("star must be an integer between 1 and 5");
     }
     const prodId = assertObjectId(req.body.prodId, "product id");
-    const found = await Product.findById(prodId);
+    const found = await productRepository.findById(prodId);
     if (!found) throw ApiError.notFound("Product not found");
 
     const userId = String(req.user._id);
@@ -160,18 +144,14 @@ const product = {
 
     const sum = ratings.reduce((acc, item) => acc + (Number(item.star) || 0), 0);
     const totalrating = Math.round((sum / ratings.length) * 10) / 10;
-    const updated = await Product.findByIdAndUpdate(
-      prodId,
-      { ratings, totalrating },
-      { new: true, runValidators: true }
-    );
+    const updated = await productRepository.update(prodId, { ratings, totalrating });
     res.status(200).json(updated);
   }),
 
   // Upload product images
   uploadImages: asyncHandler(async (req, res) => {
     const id = assertObjectId(req.params.id, "product id");
-    const found = await Product.findById(id).select("_id");
+    const found = await productRepository.findById(id);
     if (!found) throw ApiError.notFound("Product not found");
 
     const urls = [];
@@ -182,11 +162,7 @@ const product = {
 
     // The old code used findById(id, {images: ...}) - that is a projection,
     // not an update, so uploaded URLs were never persisted.
-    const updated = await Product.findByIdAndUpdate(
-      id,
-      { $push: { images: { $each: urls } } },
-      { new: true, runValidators: true }
-    );
+    const updated = await productRepository.appendImages(id, urls);
     res.status(200).json(updated);
   }),
 };

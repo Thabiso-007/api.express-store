@@ -1,7 +1,7 @@
 const createCrudController = require("../../utils/crudController");
-const Brand = require("../../models/brand-model/brandModel");
+const brandRepository = require("../../db/repositories/brandRepository");
 
-const brand = createCrudController(Brand, {
+const brand = createCrudController(brandRepository, {
   label: "Brand",
   fields: ["title"],
 });
