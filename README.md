@@ -82,10 +82,11 @@ the `public` schema and applies each versioned migration exactly once, in
 order.
 
 ```bash
-# Using a local Flyway CLI (Java 11+ required):
-npm run db:migrate
-npm run db:status
-npm run db:validate
+# The npm scripts load .env (via scripts/flyway.js) and fill in defaults,
+# so they use exactly the same database credentials as the running app.
+npm run db:migrate    # applies pending migrations — this creates the tables
+npm run db:status     # shows applied / pending migrations
+npm run db:validate   # validates applied migrations against the files on disk
 
 # Or without installing anything, with the official Docker image:
 docker run --rm \
