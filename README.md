@@ -363,6 +363,44 @@ CI (`.github/workflows/ci.yml`) installs with `npm ci`, checks the app loads
 and runs `npm test` on Node 20 and 22 — including the OpenAPI consistency and
 health-probe tests.
 
+### Docker
+
+The repo ships a `Dockerfile` and a `docker-compose.yml` for a fully
+self-contained local stack — **no local Node, PostgreSQL, or Flyway install
+required**. Compose brings up three services in order:
+
+1. **`db`** — PostgreSQL 16 with the `express-store` database
+2. **`migrate`** — runs the Flyway migrations via the official `flyway/flyway`
+   image (mounts `db/migration`)
+3. **`api`** — the Express app, built from the `Dockerfile`, started only after
+   migrations succeed
+
+```bash
+docker compose up --build      # build the image and start the whole stack
+docker compose up -d           # run in the background
+docker compose logs -f api     # follow the API logs
+docker compose down            # stop (keeps the database data)
+docker compose down -v         # stop and delete the database data
+```
+
+Once up, the API is at <http://localhost:5000> (Swagger at
+`/api/docs`, health at `/api/health/ready`). Flyway only applies pending
+migrations, so re-running `docker compose up` keeps the schema in sync safely.
+
+To build the app image on its own (without Compose):
+
+```bash
+docker build -t api-express-store .
+docker run -p 5000:5000 \
+  -e DATABASE_URL=postgres://user:pass@host:5432/db \
+  -e JWT_SECRET=your-secret \
+  api-express-store
+```
+
+The image runs as a non-root user, installs only production dependencies, and
+reads all configuration from environment variables — never bake secrets into
+the image.
+
 ---
 
 ## What was fixed

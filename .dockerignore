@@ -1,0 +1,26 @@
+# Keep the build context small and never bake secrets or local state into the image.
+
+# Dependencies (installed inside the image via npm ci)
+node_modules/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Git and local tooling
+.git/
+.gitignore
+*.md
+.github/
+
+# Local scratch / test output
+coverage/
+.nyc_output/
+*.log
+public/images/tmp/
+
+# Docker-specific files (not needed inside the app image)
+Dockerfile
+.dockerignore
+docker-compose.yml
