@@ -21,8 +21,8 @@ const DEFAULTS = {
   POSTGRES_HOST: "127.0.0.1",
   POSTGRES_PORT: "5432",
   POSTGRES_DB: "express_store",
-  POSTGRES_USER: "postgres",
-  POSTGRES_PASSWORD: "postgres",
+  POSTGRES_USER: "express_store,
+  POSTGRES_PASSWORD: "express_store",
 };
 
 for (const [key, value] of Object.entries(DEFAULTS)) {
