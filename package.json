@@ -12,9 +12,9 @@
     "test": "node --test",
     "health": "node scripts/healthcheck.js",
     "docs:validate": "node scripts/validate-openapi.js",
-    "db:migrate": "flyway -configFiles=flyway.conf migrate",
-    "db:status": "flyway -configFiles=flyway.conf status",
-    "db:validate": "flyway -configFiles=flyway.conf validate",
+    "db:migrate": "node scripts/flyway.js migrate",
+    "db:status": "node scripts/flyway.js status",
+    "db:validate": "node scripts/flyway.js validate",
     "audit": "npm audit --omit=dev"
   },
   "repository": {
