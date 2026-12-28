@@ -4,8 +4,10 @@
  * Flyway is a JVM tool and does not read `.env` itself. This wrapper loads
  * `.env` with dotenv (same file the app uses), fills in sensible defaults for
  * any POSTGRES_* variables that are still missing, then spawns the Flyway CLI
- * with that environment. Result: `npm run db:migrate` uses exactly the same
- * database credentials as the running app.
+ * with the connection passed as EXPLICIT command-line arguments (-url, -user,
+ * -password). Command-line args take the highest precedence in Flyway, so the
+ * values below always win — no reliance on ${VAR} substitution that can
+ * silently resolve to empty strings.
  *
  * Usage: node scripts/flyway.js <command> [extra args...]
  *   node scripts/flyway.js migrate
@@ -20,14 +22,27 @@ const { spawn } = require("child_process");
 const DEFAULTS = {
   POSTGRES_HOST: "127.0.0.1",
   POSTGRES_PORT: "5432",
-  POSTGRES_DB: "express_store",
-  POSTGRES_USER: "express_store,
-  POSTGRES_PASSWORD: "express_store",
+  POSTGRES_DB: "express-store",
+  POSTGRES_USER: "express-store",
+  POSTGRES_PASSWORD: "express-store",
 };
 
 for (const [key, value] of Object.entries(DEFAULTS)) {
   if (!process.env[key]) process.env[key] = value;
 }
+
+const host = process.env.POSTGRES_HOST;
+const port = process.env.POSTGRES_PORT;
+const db = process.env.POSTGRES_DB;
+const user = process.env.POSTGRES_USER;
+const password = process.env.POSTGRES_PASSWORD;
+
+// Build the JDBC URL explicitly so an empty host/port/db can never happen.
+const url = `jdbc:postgresql://${host}:${port}/${db}`;
+
+// Show exactly what we are connecting to (password masked) so a wrong
+// configuration is obvious before Flyway even runs.
+console.log(`[flyway] connecting to ${url} as user "${user}"`);
 
 const [command, ...extraArgs] = process.argv.slice(2);
 if (!command) {
@@ -35,7 +50,14 @@ if (!command) {
   process.exit(1);
 }
 
-const args = ["-configFiles=flyway.conf", command, ...extraArgs];
+const args = [
+  "-configFiles=flyway.conf",
+  "-url=" + url,
+  "-user=" + user,
+  "-password=" + password,
+  command,
+  ...extraArgs,
+];
 
 try {
   const child = spawn("flyway", args, { stdio: "inherit", env: process.env });
