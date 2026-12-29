@@ -366,21 +366,24 @@ health-probe tests.
 ### Docker
 
 The repo ships a `Dockerfile` and a `docker-compose.yml` for a fully
-self-contained local stack — **no local Node, PostgreSQL, or Flyway install
-required**. Compose brings up three services in order:
+self-contained local stack for the app and migrations. **PostgreSQL and
+pgAdmin are assumed to run on your host machine** — Compose does not start a
+database. It brings up two services in order:
 
-1. **`db`** — PostgreSQL 16 with the `express-store` database
-2. **`migrate`** — runs the Flyway migrations via the official `flyway/flyway`
-   image (mounts `db/migration`)
-3. **`api`** — the Express app, built from the `Dockerfile`, started only after
+1. **`migrate`** — runs the Flyway migrations via the official `flyway/flyway`
+   image (mounts `db/migration`), connecting to your host PostgreSQL
+2. **`api`** — the Express app, built from the `Dockerfile`, started only after
    migrations succeed
 
+Both connect to your local PostgreSQL through `host.docker.internal`. Make sure
+your local PostgreSQL is running and has the `express-store` database/user/
+password created before starting the stack.
+
 ```bash
-docker compose up --build      # build the image and start the whole stack
+docker compose up --build      # build the image and start the stack
 docker compose up -d           # run in the background
 docker compose logs -f api     # follow the API logs
-docker compose down            # stop (keeps the database data)
-docker compose down -v         # stop and delete the database data
+docker compose down            # stop the API and migration containers
 ```
 
 Once up, the API is at <http://localhost:5000> (Swagger at

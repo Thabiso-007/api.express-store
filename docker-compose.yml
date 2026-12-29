@@ -1,17 +1,22 @@
 # ============================================================================
 # Local development stack for api.express-store
 # ============================================================================
-# Brings up everything with zero local installs:
-#   1. db       — PostgreSQL with the express-store database
-#   2. migrate  — runs Flyway migrations via the official flyway image
-#   3. api      — the Express app, built from the Dockerfile
+# PostgreSQL and pgAdmin are assumed to be running on your HOST machine
+# (not in Docker). This stack only runs two things:
+#   1. migrate  — runs Flyway migrations via the official flyway image
+#   2. api      — the Express app, built from the Dockerfile
+#
+# Both connect to your local PostgreSQL through host.docker.internal, which
+# resolves to your host machine from inside the containers.
+#
+# Make sure your local PostgreSQL is running and has the express-store
+# database/user/password created before you start this stack.
 #
 # Usage:
-#   docker compose up --build      # start the whole stack (migrations auto-run)
+#   docker compose up --build      # build the API image and start the stack
 #   docker compose up -d           # run in the background
 #   docker compose logs -f api     # follow the API logs
-#   docker compose down            # stop (keeps the database data)
-#   docker compose down -v         # stop and delete the database data
+#   docker compose down            # stop the API and migration containers
 #
 # The API is then available at http://localhost:5000
 #   Swagger UI:   http://localhost:5000/api/docs
@@ -19,31 +24,12 @@
 #   Health:       http://localhost:5000/api/health/ready
 
 services:
-  db:
-    image: postgres:16-alpine
-    container_name: express-store-db
-    environment:
-      POSTGRES_DB: express-store
-      POSTGRES_USER: express-store
-      POSTGRES_PASSWORD: express-store
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      # Used by the migrate service to wait until PostgreSQL is actually ready.
-      test: ["CMD-SHELL", "pg_isready -U express-store -d express-store"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-
   migrate:
     image: flyway/flyway:10
     container_name: express-store-migrate
-    depends_on:
-      db:
-        condition: service_healthy
     environment:
-      FLYWAY_URL: jdbc:postgresql://db:5432/express-store
+      # Connect to the PostgreSQL running on your host machine.
+      FLYWAY_URL: jdbc:postgresql://host.docker.internal:5432/express-store
       FLYWAY_USER: express-store
       FLYWAY_PASSWORD: express-store
       FLYWAY_LOCATIONS: filesystem:/flyway/sql
@@ -54,6 +40,10 @@ services:
     # `docker compose up` keeps the schema in sync safely.
     command: migrate
     restart: "no"
+    # Make host.docker.internal resolve on Linux (Docker Desktop resolves it
+    # natively; this is harmless everywhere).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   api:
     build: .
@@ -67,12 +57,12 @@ services:
     environment:
       NODE_ENV: production
       PORT: "5000"
-      DATABASE_URL: postgres://express-store:express-store@db:5432/express-store
+      # Connect to the PostgreSQL running on your host machine.
+      DATABASE_URL: postgres://express-store:express-store@host.docker.internal:5432/express-store
       # Override JWT_SECRET in a real deployment — this is a dev default.
       JWT_SECRET: dev-only-secret-change-me
       CLIENT_URL: http://localhost:3000
       APP_URL: http://localhost:5000
     restart: unless-stopped
-
-volumes:
-  postgres_data:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
