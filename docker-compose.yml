@@ -1,0 +1,68 @@
+# ============================================================================
+# Local development stack for api.express-store
+# ============================================================================
+# PostgreSQL and pgAdmin are assumed to be running on your HOST machine
+# (not in Docker). This stack only runs two things:
+#   1. migrate  — runs Flyway migrations via the official flyway image
+#   2. api      — the Express app, built from the Dockerfile
+#
+# Both connect to your local PostgreSQL through host.docker.internal, which
+# resolves to your host machine from inside the containers.
+#
+# Make sure your local PostgreSQL is running and has the express-store
+# database/user/password created before you start this stack.
+#
+# Usage:
+#   docker compose up --build      # build the API image and start the stack
+#   docker compose up -d           # run in the background
+#   docker compose logs -f api     # follow the API logs
+#   docker compose down            # stop the API and migration containers
+#
+# The API is then available at http://localhost:5000
+#   Swagger UI:   http://localhost:5000/api/docs
+#   Status page:  http://localhost:5000/status
+#   Health:       http://localhost:5000/api/health/ready
+
+services:
+  migrate:
+    image: flyway/flyway:10
+    container_name: express-store-migrate
+    environment:
+      # Connect to the PostgreSQL running on your host machine.
+      FLYWAY_URL: jdbc:postgresql://host.docker.internal:5432/express-store
+      FLYWAY_USER: express-store
+      FLYWAY_PASSWORD: express-store
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    volumes:
+      # Mount the versioned SQL migrations into the image's default location.
+      - ./db/migration:/flyway/sql:ro
+    # Flyway only applies pending migrations, so re-running on every
+    # `docker compose up` keeps the schema in sync safely.
+    command: migrate
+    restart: "no"
+    # Make host.docker.internal resolve on Linux (Docker Desktop resolves it
+    # natively; this is harmless everywhere).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  api:
+    build: .
+    container_name: express-store-api
+    depends_on:
+      # Wait until migrations have completed successfully before starting.
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "5000:5000"
+    environment:
+      NODE_ENV: production
+      PORT: "5000"
+      # Connect to the PostgreSQL running on your host machine.
+      DATABASE_URL: postgres://express-store:express-store@host.docker.internal:5432/express-store
+      # Override JWT_SECRET in a real deployment — this is a dev default.
+      JWT_SECRET: dev-only-secret-change-me
+      CLIENT_URL: http://localhost:3000
+      APP_URL: http://localhost:5000
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
